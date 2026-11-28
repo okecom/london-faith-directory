@@ -51,8 +51,11 @@ class OrganisationRequest extends Model
         );
     }
 
-    public function organisation(): BelongsTo
+   public function organisation(): BelongsTo
     {
-        return $this->belongsTo(Organisation::class);
+        return $this->belongsTo(
+            Organization::class,
+            'organisation_id'
+        );
     }
 }
