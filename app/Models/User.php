@@ -10,6 +10,7 @@ use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Foundation\Auth\User as Authenticatable;
 use Illuminate\Notifications\Notifiable;
+use Illuminate\Database\Eloquent\Relations\BelongsToMany;
 
 #[Fillable([
     'name',
@@ -52,5 +53,17 @@ public const ROLE_SITE_ADMIN = 'site_admin';
     public function organization(): BelongsTo
     {
         return $this->belongsTo(Organization::class);
+    }
+
+
+    public function groups(): BelongsToMany
+    {
+        return $this->belongsToMany(Group::class, 'group_members')
+            ->withPivot([
+                'membership_role',
+                'status',
+                'joined_at',
+            ])
+            ->withTimestamps();
     }
 }
