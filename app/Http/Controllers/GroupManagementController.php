@@ -428,7 +428,15 @@ class GroupManagementController extends Controller
             403,
             'The Head Office group cannot be archived.'
         );
-
+        /*
+        * Protected system groups cannot be archived
+        * by Organisation Administrators or Site Administrators.
+        */
+        abort_if(
+            $group->is_system,
+            403,
+            'Protected system groups cannot be archived.'
+        );
 
         $organizationId =
             $group->organization_id;

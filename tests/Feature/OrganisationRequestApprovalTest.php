@@ -579,3 +579,106 @@ test('appointed organisation administrator can access their organisation managem
         'status' => 'approved',
     ]);
 });
+
+
+test('protected system groups cannot be archived', function (
+    string $administrator,
+    string $systemKey
+) {
+    $organization = app(ApproveOrganisationRequest::class)
+        ->approve(
+            $this->organisationRequest->id,
+            $this->siteAdmin,
+            $this->assignedAdmin->id
+        );
+
+    $group = Group::where(
+        'organization_id',
+        $organization->id
+    )
+        ->where('system_key', $systemKey)
+        ->firstOrFail();
+
+    $user = $administrator === 'site_admin'
+        ? $this->siteAdmin
+        : $this->assignedAdmin->fresh();
+
+    expect($group->is_system)->toBeTrue();
+
+    $this->actingAs($user)
+        ->delete(route('groups.manage.destroy', $group))
+        ->assertForbidden();
+
+    $this->assertDatabaseHas('groups', [
+        'id' => $group->id,
+        'organization_id' => $organization->id,
+        'is_system' => true,
+        'system_key' => $systemKey,
+        'status' => 'active',
+        'deleted_at' => null,
+    ]);
+
+})->with([
+    'OA14a organisation admin archives admin group' => [
+        'organisation_admin',
+        'organisation_admin',
+    ],
+    'OA14b organisation admin archives leadership group' => [
+        'organisation_admin',
+        'leadership_team',
+    ],
+    'OA14c site admin archives admin group' => [
+        'site_admin',
+        'organisation_admin',
+    ],
+    'OA14d site admin archives leadership group' => [
+        'site_admin',
+        'leadership_team',
+    ],
+]);
+
+test('ordinary groups can still be archived', function (
+    string $administrator
+) {
+    $organization = app(ApproveOrganisationRequest::class)
+        ->approve(
+            $this->organisationRequest->id,
+            $this->siteAdmin,
+            $this->assignedAdmin->id
+        );
+
+    $group = Group::create([
+        'organization_id' => $organization->id,
+        'name' => 'Ordinary Test Group',
+        'description' => 'Ordinary group archive test.',
+        'is_head_office' => false,
+        'is_system' => false,
+        'group_type' => 'general',
+        'visibility' => 'public',
+        'status' => 'active',
+    ]);
+
+    $user = $administrator === 'site_admin'
+        ? $this->siteAdmin
+        : $this->assignedAdmin->fresh();
+
+    $this->actingAs($user)
+        ->delete(route('groups.manage.destroy', $group))
+        ->assertRedirect(
+            route('groups.manage.index', [
+                'organization_id' => $organization->id,
+            ])
+        );
+
+    $this->assertSoftDeleted('groups', [
+        'id' => $group->id,
+    ]);
+
+})->with([
+    'OA14e organisation administrator' => [
+        'organisation_admin',
+    ],
+    'OA14f site administrator' => [
+        'site_admin',
+    ],
+]);
