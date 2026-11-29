@@ -10,6 +10,8 @@ use App\Models\User;
 use App\Services\ApproveOrganisationRequest;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
+use Illuminate\Database\QueryException;
+use Illuminate\Support\Facades\Event;
 
 beforeEach(function () {
 
@@ -260,4 +262,280 @@ test('non-existent user cannot be appointed organisation administrator', functio
     $this->assertDatabaseMissing('organizations', [
         'name' => $this->organisationRequest->organisation_name,
     ]);
+});
+
+
+test('an approved organisation request cannot be approved twice', function () {
+
+    $service = app(ApproveOrganisationRequest::class);
+
+    $organization = $service->approve(
+        $this->organisationRequest->id,
+        $this->siteAdmin,
+        $this->assignedAdmin->id
+    );
+
+    expect(fn () => $service->approve(
+        $this->organisationRequest->id,
+        $this->siteAdmin,
+        $this->assignedAdmin->id
+    ))->toThrow(
+        ValidationException::class,
+        'This request has already been reviewed.'
+    );
+
+    expect(
+        Organization::where(
+            'name',
+            $this->organisationRequest->organisation_name
+        )->count()
+    )->toBe(1);
+
+    expect(
+        Group::where('organization_id', $organization->id)
+            ->where('is_system', true)
+            ->count()
+    )->toBe(2);
+
+    $this->assertDatabaseHas('organisation_requests', [
+        'id' => $this->organisationRequest->id,
+        'status' => 'approved',
+        'organisation_id' => $organization->id,
+    ]);
+});
+
+
+test('a rejected organisation request cannot be approved', function () {
+
+    $this->organisationRequest->status = 'rejected';
+    $this->organisationRequest->reviewed_by = $this->siteAdmin->id;
+    $this->organisationRequest->reviewed_at = now();
+    $this->organisationRequest->review_notes = 'Request rejected.';
+    $this->organisationRequest->save();
+
+    expect(fn () => app(ApproveOrganisationRequest::class)
+        ->approve(
+            $this->organisationRequest->id,
+            $this->siteAdmin,
+            $this->assignedAdmin->id
+        ))
+        ->toThrow(
+            ValidationException::class,
+            'This request has already been reviewed.'
+        );
+
+    $this->assertDatabaseHas('organisation_requests', [
+        'id' => $this->organisationRequest->id,
+        'status' => 'rejected',
+        'organisation_id' => null,
+        'assigned_admin_user_id' => null,
+        'review_notes' => 'Request rejected.',
+    ]);
+
+    $this->assertDatabaseMissing('organizations', [
+        'name' => $this->organisationRequest->organisation_name,
+    ]);
+});
+
+
+test('a site administrator cannot be appointed organisation administrator', function () {
+
+    expect(fn () => app(ApproveOrganisationRequest::class)
+        ->approve(
+            $this->organisationRequest->id,
+            $this->siteAdmin,
+            $this->siteAdmin->id
+        ))
+        ->toThrow(
+            ValidationException::class,
+            'Select an active registered user.'
+        );
+
+    expect($this->organisationRequest->fresh()->status)
+        ->toBe('pending');
+
+    $this->assertDatabaseMissing('organizations', [
+        'name' => $this->organisationRequest->organisation_name,
+    ]);
+});
+
+
+test('an existing organisation administrator cannot be appointed through approval', function () {
+
+    $existingLocationId = DB::table('locations')->insertGetId([
+        'name' => 'Existing Test Location ' . uniqid(),
+        'created_at' => now(),
+        'updated_at' => now(),
+    ]);
+
+    $existingOrganization = Organization::create([
+        'name' => 'Existing Test Organisation ' . uniqid(),
+        'denomination_id' => $this->denomination->id,
+        'location_id' => $existingLocationId,
+        'address' => '20 Test Street',
+    ]);
+
+    $existingAdmin = User::factory()->create([
+        'role' => User::ROLE_ORGANISATION_ADMIN,
+        'organization_id' => $existingOrganization->id,
+        'is_active' => true,
+        'must_change_password' => false,
+    ]);
+
+    expect(fn () => app(ApproveOrganisationRequest::class)
+        ->approve(
+            $this->organisationRequest->id,
+            $this->siteAdmin,
+            $existingAdmin->id
+        ))
+        ->toThrow(
+            ValidationException::class,
+            'Select an active registered user.'
+        );
+
+    expect($this->organisationRequest->fresh()->status)
+        ->toBe('pending');
+
+    $this->assertDatabaseMissing('organizations', [
+        'name' => $this->organisationRequest->organisation_name,
+    ]);
+
+    $this->assertDatabaseHas('users', [
+        'id' => $existingAdmin->id,
+        'role' => User::ROLE_ORGANISATION_ADMIN,
+        'organization_id' => $existingOrganization->id,
+    ]);
+});
+
+
+test('failed approval rolls back all organisation creation changes', function () {
+
+    $city = 'Rollback Test City ' . uniqid();
+
+    $this->organisationRequest->city = $city;
+    $this->organisationRequest->save();
+
+    $organizationCount = DB::table('organizations')->count();
+    $groupCount = DB::table('groups')->count();
+    $membershipCount = DB::table('group_members')->count();
+    $locationCount = DB::table('locations')->count();
+
+    // Temporarily isolate model event listeners.
+    $originalDispatcher = Group::getEventDispatcher();
+
+    Group::setEventDispatcher(clone $originalDispatcher);
+
+    $failureTriggered = false;
+
+    Group::creating(function (Group $group) use (&$failureTriggered) {
+
+        if ($group->system_key === 'leadership_team') {
+            $failureTriggered = true;
+
+            throw new \RuntimeException(
+                'Simulated Leadership Team creation failure.'
+            );
+        }
+    });
+
+    try {
+        expect(fn () => app(ApproveOrganisationRequest::class)
+            ->approve(
+                $this->organisationRequest->id,
+                $this->siteAdmin,
+                $this->assignedAdmin->id
+            ))
+            ->toThrow(
+                \RuntimeException::class,
+                'Simulated Leadership Team creation failure.'
+            );
+    } finally {
+        Group::setEventDispatcher($originalDispatcher);
+    }
+
+    expect($failureTriggered)->toBeTrue();
+
+    expect(DB::table('organizations')->count())
+        ->toBe($organizationCount);
+
+    expect(DB::table('groups')->count())
+        ->toBe($groupCount);
+
+    expect(DB::table('group_members')->count())
+        ->toBe($membershipCount);
+
+    expect(DB::table('locations')->count())
+        ->toBe($locationCount);
+
+    $this->assertDatabaseMissing('organizations', [
+        'name' => $this->organisationRequest->organisation_name,
+    ]);
+
+    $this->assertDatabaseMissing('locations', [
+        'name' => $city,
+    ]);
+
+    $this->assertDatabaseHas('organisation_requests', [
+        'id' => $this->organisationRequest->id,
+        'status' => 'pending',
+        'organisation_id' => null,
+        'assigned_admin_user_id' => null,
+        'reviewed_by' => null,
+        'reviewed_at' => null,
+    ]);
+});
+
+
+test('database prevents duplicate system groups within an organisation', function () {
+
+    $organization = app(ApproveOrganisationRequest::class)
+        ->approve(
+            $this->organisationRequest->id,
+            $this->siteAdmin,
+            $this->assignedAdmin->id
+        );
+
+    $duplicateRejected = false;
+
+    try {
+        DB::table('groups')->insert([
+            'organization_id' => $organization->id,
+            'name' => 'Duplicate Organisation Admin',
+            'description' => 'Duplicate system group test.',
+            'is_head_office' => false,
+            'is_system' => true,
+            'system_key' => 'organisation_admin',
+            'group_type' => 'administration',
+            'visibility' => 'private',
+            'status' => 'active',
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+    } catch (QueryException $exception) {
+
+        // MySQL error 1062 indicates a duplicate unique key.
+        expect((int) ($exception->errorInfo[1] ?? 0))
+            ->toBe(1062);
+
+        expect($exception->getMessage())
+            ->toContain(
+                'groups_organization_system_key_unique'
+            );
+
+        $duplicateRejected = true;
+    }
+
+    expect($duplicateRejected)->toBeTrue();
+
+    expect(
+        Group::where('organization_id', $organization->id)
+            ->where('system_key', 'organisation_admin')
+            ->count()
+    )->toBe(1);
+
+    expect(
+        Group::where('organization_id', $organization->id)
+            ->where('is_system', true)
+            ->count()
+    )->toBe(2);
 });
