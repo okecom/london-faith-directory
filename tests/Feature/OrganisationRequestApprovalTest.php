@@ -539,3 +539,43 @@ test('database prevents duplicate system groups within an organisation', functio
             ->count()
     )->toBe(2);
 });
+
+
+test('appointed organisation administrator can access their organisation management page', function () {
+
+    $organization = app(ApproveOrganisationRequest::class)
+        ->approve(
+            $this->organisationRequest->id,
+            $this->siteAdmin,
+            $this->assignedAdmin->id
+        );
+
+    $appointedAdmin = $this->assignedAdmin->fresh();
+
+    $this->actingAs($appointedAdmin)
+        ->get(route('organizations.manage.edit', $organization))
+        ->assertOk();
+
+    expect($appointedAdmin->role)
+        ->toBe(User::ROLE_ORGANISATION_ADMIN);
+
+    expect((int) $appointedAdmin->organization_id)
+        ->toBe((int) $organization->id);
+
+    expect($appointedAdmin->is_active)
+        ->toBeTrue();
+
+    $adminGroup = Group::where(
+        'organization_id',
+        $organization->id
+    )
+        ->where('system_key', 'organisation_admin')
+        ->firstOrFail();
+
+    $this->assertDatabaseHas('group_members', [
+        'group_id' => $adminGroup->id,
+        'user_id' => $appointedAdmin->id,
+        'membership_role' => 'group_admin',
+        'status' => 'approved',
+    ]);
+});

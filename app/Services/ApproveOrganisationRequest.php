@@ -137,6 +137,12 @@ class ApproveOrganisationRequest
                 'joined_at' => now(),
             ]);
 
+            // Grant organisation management permissions to
+            // the existing registered user.
+            $admin->role = User::ROLE_ORGANISATION_ADMIN;
+            $admin->organization_id = $organization->id;
+            $admin->save();
+
             // Explicit updates avoid requiring approval fields
             // to be mass assignable on OrganisationRequest.
             $request->status = 'approved';
