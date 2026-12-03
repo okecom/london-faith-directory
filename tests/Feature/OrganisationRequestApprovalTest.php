@@ -901,3 +901,167 @@ test('appointed administrator cannot manage another organisation', function (
     ],
 ]);
 
+
+test('management access respects administrator account activation', function (
+    string $administrator,
+    bool $isActive
+) {
+    $organization = app(ApproveOrganisationRequest::class)
+        ->approve(
+            $this->organisationRequest->id,
+            $this->siteAdmin,
+            $this->assignedAdmin->id
+        );
+
+    $user = $administrator === 'site_admin'
+        ? $this->siteAdmin->fresh()
+        : $this->assignedAdmin->fresh();
+
+    $user->is_active = $isActive;
+    $user->save();
+
+    $response = $this->actingAs($user->fresh())
+        ->get(route('organizations.manage.edit', $organization));
+
+    if ($isActive) {
+        $response->assertOk();
+
+        $this->assertAuthenticatedAs($user);
+    } else {
+        $response->assertRedirect(route('login'));
+
+        $response->assertSessionHasErrors([
+            'email' => 'Your account has been deactivated.',
+        ]);
+
+        $this->assertGuest();
+    }
+
+})->with([
+    'OA16a active organisation administrator' => [
+        'organisation_admin', true,
+    ],
+    'OA16b inactive organisation administrator' => [
+        'organisation_admin', false,
+    ],
+    'OA16c active site administrator' => [
+        'site_admin', true,
+    ],
+    'OA16d inactive site administrator' => [
+        'site_admin', false,
+    ],
+]);
+
+
+test('administrator deactivated during an authenticated session loses management access', function (
+    string $administrator
+) {
+    $organization = app(ApproveOrganisationRequest::class)
+        ->approve(
+            $this->organisationRequest->id,
+            $this->siteAdmin,
+            $this->assignedAdmin->id
+        );
+
+    $user = $administrator === 'site_admin'
+        ? $this->siteAdmin->fresh()
+        : $this->assignedAdmin->fresh();
+
+    $managementUrl = route(
+        'organizations.manage.edit',
+        $organization
+    );
+
+    // Establish a session-based authenticated login.
+    $sessionKey = auth()->guard('web')->getName();
+
+    $this->withSession([
+        $sessionKey => $user->id,
+    ])->get($managementUrl)
+        ->assertOk();
+
+    $this->assertAuthenticatedAs($user);
+
+    // Simulate deactivation by a separate administrator.
+    User::whereKey($user->id)->update([
+        'is_active' => false,
+    ]);
+
+    expect($user->fresh()->is_active)->toBeFalse();
+
+    // Clear the cached authenticated user so the guard
+    // reloads the account from the database.
+    auth()->guard('web')->forgetUser();
+
+    // Attempt another request using the existing session.
+    $this->get($managementUrl)
+        ->assertRedirect(route('login'))
+        ->assertSessionHasErrors([
+            'email' => 'Your account has been deactivated.',
+        ]);
+
+    $this->assertGuest();
+
+    // Verify that deactivation remains recorded.
+    $this->assertDatabaseHas('users', [
+        'id' => $user->id,
+        'is_active' => false,
+    ]);
+
+})->with([
+    'OA16e organisation administrator deactivated during session' => [
+        'organisation_admin',
+    ],
+    'OA16f site administrator deactivated during session' => [
+        'site_admin',
+    ],
+]);
+
+
+
+test('OA16g reactivated organisation administrator can regain management access', function () {
+    $organization = app(ApproveOrganisationRequest::class)
+        ->approve(
+            $this->organisationRequest->id,
+            $this->siteAdmin,
+            $this->assignedAdmin->id
+        );
+
+    $user = $this->assignedAdmin->fresh();
+
+    $user->is_active = false;
+    $user->save();
+
+    expect($user->fresh()->is_active)->toBeFalse();
+
+    $user->is_active = true;
+    $user->save();
+
+    expect($user->fresh()->is_active)->toBeTrue();
+
+    $this->actingAs($user->fresh())
+        ->get(route('organizations.manage.edit', $organization))
+        ->assertOk();
+
+    $this->assertAuthenticatedAs($user);
+});
+
+
+
+test('OA16h registered user remains excluded from management access', function () {
+    $organization = app(ApproveOrganisationRequest::class)
+        ->approve(
+            $this->organisationRequest->id,
+            $this->siteAdmin,
+            $this->assignedAdmin->id
+        );
+
+    $this->actingAs($this->requester->fresh())
+        ->get(route('organizations.manage.edit', $organization))
+        ->assertForbidden();
+
+    $this->assertAuthenticatedAs($this->requester);
+});
+
+
+

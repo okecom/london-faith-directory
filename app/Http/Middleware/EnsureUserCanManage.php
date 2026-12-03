@@ -15,8 +15,29 @@ class EnsureUserCanManage
     ): Response {
         $user = $request->user();
 
+        // Unauthenticated users must log in.
+        if (! $user) {
+            return redirect()->route('login');
+        }
+
+        // Deactivated users must immediately lose
+        // access to management functionality.
+        if (! $user->is_active) {
+            auth()->logout();
+
+            $request->session()->invalidate();
+            $request->session()->regenerateToken();
+
+            return redirect()
+                ->route('login')
+                ->withErrors([
+                    'email' => 'Your account has been deactivated.',
+                ]);
+        }
+
+        // Only active administrators can access
+        // management functionality.
         abort_unless(
-            $user &&
             in_array(
                 $user->role,
                 [
