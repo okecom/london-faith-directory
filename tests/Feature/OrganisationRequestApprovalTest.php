@@ -12,6 +12,10 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\Event;
+use App\Models\Event as EventModel;
+use App\Models\EventType;
+use App\Models\Location;
+use App\Models\Media;
 
 beforeEach(function () {
 
@@ -682,3 +686,218 @@ test('ordinary groups can still be archived', function (
         'site_admin',
     ],
 ]);
+
+
+test('appointed administrator cannot manage another organisation', function (
+    string $scenario
+) {
+    // Approve Organisation A and appoint its administrator.
+    $organization = app(ApproveOrganisationRequest::class)
+        ->approve(
+            $this->organisationRequest->id,
+            $this->siteAdmin,
+            $this->assignedAdmin->id
+        );
+
+    $appointedAdmin = $this->assignedAdmin->fresh();
+
+    expect($appointedAdmin->role)
+        ->toBe(User::ROLE_ORGANISATION_ADMIN);
+
+    expect((int) $appointedAdmin->organization_id)
+        ->toBe((int) $organization->id);
+
+    // Create an independent Organisation B.
+    $location = Location::create([
+        'name' => 'OA15 Test Location ' . uniqid(),
+    ]);
+
+    $otherOrganization = Organization::create([
+        'name' => 'OA15 Other Organisation ' . uniqid(),
+        'denomination_id' => $this->denomination->id,
+        'location_id' => $location->id,
+        'description' => 'Independent organisation.',
+        'address' => '20 Other Test Street',
+    ]);
+
+    // Create an ordinary group belonging to Organisation B.
+    $otherGroup = Group::create([
+        'organization_id' => $otherOrganization->id,
+        'name' => 'OA15 Other Group',
+        'description' => 'Independent organisation group.',
+        'is_head_office' => false,
+        'is_system' => false,
+        'group_type' => 'general',
+        'visibility' => 'public',
+        'status' => 'active',
+    ]);
+
+    // Create an event belonging to Organisation B.
+    $eventType = EventType::create([
+        'name' => 'OA15 Event Type ' . uniqid(),
+    ]);
+
+    $otherEvent = EventModel::create([
+        'group_id' => $otherGroup->id,
+        'event_type_id' => $eventType->id,
+        'location_id' => $location->id,
+        'name' => 'OA15 Other Event',
+        'description' => 'Independent organisation event.',
+        'start_datetime' => now()->addDay(),
+    ]);
+
+    // Create media belonging to Organisation B.
+    $otherMedia = Media::create([
+        'group_id' => $otherGroup->id,
+        'title' => 'OA15 Other Media',
+        'description' => 'Independent organisation media.',
+        'type' => 'link',
+        'external_url' => 'https://example.com/oa15',
+        'access_level' => Media::ACCESS_PUBLIC,
+    ]);
+
+    $this->actingAs($appointedAdmin);
+
+    // Attempt an unauthorised management operation.
+    $response = match ($scenario) {
+
+        'organisation_edit' => $this->get(
+            route(
+                'organizations.manage.edit',
+                $otherOrganization
+            )
+        ),
+
+        'organisation_update' => $this->put(
+            route(
+                'organizations.manage.update',
+                $otherOrganization
+            ),
+            [
+                'name' => 'Tampered Organisation',
+            ]
+        ),
+
+        'group_view' => $this->get(
+            route(
+                'groups.manage.show',
+                $otherGroup
+            )
+        ),
+
+        'group_update' => $this->put(
+            route(
+                'groups.manage.update',
+                $otherGroup
+            ),
+            [
+                'name' => 'Tampered Group',
+            ]
+        ),
+
+        'group_archive' => $this->delete(
+            route(
+                'groups.manage.destroy',
+                $otherGroup
+            )
+        ),
+
+        'group_create' => $this->get(
+            route(
+                'groups.manage.create',
+                $otherOrganization
+            )
+        ),
+
+        'event_view' => $this->get(
+            route(
+                'events.manage.show',
+                $otherEvent
+            )
+        ),
+
+        'event_archive' => $this->delete(
+            route(
+                'events.manage.destroy',
+                $otherEvent
+            )
+        ),
+
+        'media_view' => $this->get(
+            route(
+                'media.manage.show',
+                $otherMedia
+            )
+        ),
+
+        'media_archive' => $this->delete(
+            route(
+                'media.manage.destroy',
+                $otherMedia
+            )
+        ),
+    };
+
+    $response->assertForbidden();
+
+    // Verify that Organisation B remains unchanged.
+    $this->assertDatabaseHas('organizations', [
+        'id' => $otherOrganization->id,
+        'name' => $otherOrganization->name,
+        'deleted_at' => null,
+    ]);
+
+    $this->assertDatabaseHas('groups', [
+        'id' => $otherGroup->id,
+        'organization_id' => $otherOrganization->id,
+        'name' => 'OA15 Other Group',
+        'deleted_at' => null,
+    ]);
+
+    $this->assertDatabaseHas('events', [
+        'id' => $otherEvent->id,
+        'group_id' => $otherGroup->id,
+        'name' => 'OA15 Other Event',
+        'deleted_at' => null,
+    ]);
+
+    $this->assertDatabaseHas('media', [
+        'id' => $otherMedia->id,
+        'group_id' => $otherGroup->id,
+        'title' => 'OA15 Other Media',
+        'deleted_at' => null,
+    ]);
+
+})->with([
+    'OA15a edit another organisation' => [
+        'organisation_edit',
+    ],
+    'OA15b update another organisation' => [
+        'organisation_update',
+    ],
+    'OA15c view another organisations group' => [
+        'group_view',
+    ],
+    'OA15d update another organisations group' => [
+        'group_update',
+    ],
+    'OA15e archive another organisations group' => [
+        'group_archive',
+    ],
+    'OA15f create group for another organisation' => [
+        'group_create',
+    ],
+    'OA15g view another organisations event' => [
+        'event_view',
+    ],
+    'OA15h archive another organisations event' => [
+        'event_archive',
+    ],
+    'OA15i view another organisations media' => [
+        'media_view',
+    ],
+    'OA15j archive another organisations media' => [
+        'media_archive',
+    ],
+]);
+
