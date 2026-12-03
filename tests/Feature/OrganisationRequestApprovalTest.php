@@ -1064,4 +1064,365 @@ test('OA16h registered user remains excluded from management access', function (
 });
 
 
+test('protected system group attributes cannot be manipulated', function (
+    string $administrator,
+    string $systemKey,
+    string $scenario
+) {
+    $organization = app(ApproveOrganisationRequest::class)
+        ->approve(
+            $this->organisationRequest->id,
+            $this->siteAdmin,
+            $this->assignedAdmin->id
+        );
+
+    $group = Group::where(
+        'organization_id',
+        $organization->id
+    )->where(
+        'system_key',
+        $systemKey
+    )->firstOrFail();
+
+    // Create a valid alternative organisation so that
+    // ownership manipulation uses a real database ID.
+    $otherOrganization = Organization::create([
+        'name' => 'OA17 Other Organisation ' . uniqid(),
+        'denomination_id' => $organization->denomination_id,
+        'location_id' => $organization->location_id,
+        'description' => 'Independent test organisation.',
+        'address' => '20 Other Test Street',
+    ]);
+
+    $user = $administrator === 'site_admin'
+        ? $this->siteAdmin->fresh()
+        : $this->assignedAdmin->fresh();
+
+    $originalAttributes = [
+        'organization_id' => $group->organization_id,
+        'is_system' => true,
+        'system_key' => $group->system_key,
+        'group_type' => $group->group_type,
+        'visibility' => 'private',
+        'status' => 'active',
+        'is_head_office' => false,
+    ];
+
+    $manipulatedAttributes = match ($scenario) {
+        'is_system' => [
+            'is_system' => false,
+        ],
+        'system_key' => [
+            'system_key' => 'manipulated_key',
+        ],
+        'group_type' => [
+            'group_type' => 'general',
+        ],
+        'visibility' => [
+            'visibility' => 'public',
+        ],
+        'status' => [
+            'status' => 'inactive',
+        ],
+        'ownership' => [
+            'organization_id' => $otherOrganization->id,
+        ],
+        'head_office' => [
+            'is_head_office' => true,
+        ],
+        'all' => [
+            'is_system' => false,
+            'system_key' => 'manipulated_key',
+            'group_type' => 'general',
+            'visibility' => 'public',
+            'status' => 'inactive',
+            'organization_id' => $otherOrganization->id,
+            'is_head_office' => true,
+        ],
+    };
+
+    $payload = array_merge([
+        'name' => $group->name,
+        'description' => 'OA17 permitted description update.',
+    ], $manipulatedAttributes);
+
+    $this->actingAs($user)
+        ->put(
+            route('groups.manage.update', $group),
+            $payload
+        )
+        ->assertRedirect(
+            route('groups.manage.index', [
+                'organization_id' => $organization->id,
+            ])
+        )
+        ->assertSessionHasNoErrors();
+
+    // Verify that every protected attribute is preserved.
+    $this->assertDatabaseHas('groups', array_merge([
+        'id' => $group->id,
+        'name' => $group->name,
+        'description' => 'OA17 permitted description update.',
+        'deleted_at' => null,
+    ], $originalAttributes));
+
+})->with([
+    'OA17a remove system protection' => [
+        'organisation_admin',
+        'organisation_admin',
+        'is_system',
+    ],
+    'OA17b change system key' => [
+        'organisation_admin',
+        'organisation_admin',
+        'system_key',
+    ],
+    'OA17c change group type' => [
+        'organisation_admin',
+        'organisation_admin',
+        'group_type',
+    ],
+    'OA17d change group visibility' => [
+        'organisation_admin',
+        'organisation_admin',
+        'visibility',
+    ],
+    'OA17e change group status' => [
+        'organisation_admin',
+        'organisation_admin',
+        'status',
+    ],
+    'OA17f transfer group ownership' => [
+        'organisation_admin',
+        'organisation_admin',
+        'ownership',
+    ],
+    'OA17h site administrator manipulates protected attributes' => [
+        'site_admin',
+        'organisation_admin',
+        'all',
+    ],
+    'OA17k organisation administrator manipulates leadership team' => [
+        'organisation_admin',
+        'leadership_team',
+        'all',
+    ],
+    'OA17l site administrator manipulates leadership team' => [
+        'site_admin',
+        'leadership_team',
+        'all',
+    ],
+    'OA17o assign unauthorised head office status' => [
+        'organisation_admin',
+        'organisation_admin',
+        'head_office',
+    ],
+]);
+
+
+test('ordinary group creation cannot assign protected system attributes', function (
+    string $administrator
+) {
+    $organization = app(ApproveOrganisationRequest::class)
+        ->approve(
+            $this->organisationRequest->id,
+            $this->siteAdmin,
+            $this->assignedAdmin->id
+        );
+
+    $otherOrganization = Organization::create([
+        'name' => 'OA17 Other Organisation ' . uniqid(),
+        'denomination_id' => $organization->denomination_id,
+        'location_id' => $organization->location_id,
+        'description' => 'Independent test organisation.',
+        'address' => '20 Other Test Street',
+    ]);
+
+    $user = $administrator === 'site_admin'
+        ? $this->siteAdmin->fresh()
+        : $this->assignedAdmin->fresh();
+
+    $groupName = 'OA17 Ordinary Group ' . uniqid();
+
+    $this->actingAs($user)
+        ->post(
+            route('groups.manage.store', $organization),
+            [
+                'name' => $groupName,
+                'description' => 'Ordinary group creation test.',
+                'organization_id' => $otherOrganization->id,
+                'is_system' => true,
+                'system_key' => 'unauthorised_system_group',
+                'group_type' => 'administration',
+                'visibility' => 'private',
+                'status' => 'inactive',
+                'is_head_office' => true,
+            ]
+        )
+        ->assertRedirect(
+            route('groups.manage.index', [
+                'organization_id' => $organization->id,
+            ])
+        )
+        ->assertSessionHasNoErrors();
+
+    $this->assertDatabaseHas('groups', [
+        'organization_id' => $organization->id,
+        'name' => $groupName,
+        'is_system' => false,
+        'system_key' => null,
+        'group_type' => 'general',
+        'visibility' => 'public',
+        'status' => 'active',
+        'is_head_office' => false,
+        'deleted_at' => null,
+    ]);
+
+    $this->assertDatabaseMissing('groups', [
+        'organization_id' => $otherOrganization->id,
+        'name' => $groupName,
+    ]);
+
+    expect(
+        Group::where('organization_id', $organization->id)
+            ->where('is_system', true)
+            ->count()
+    )->toBe(2);
+
+})->with([
+    'OA17g organisation administrator creates unauthorised system group' => [
+        'organisation_admin',
+    ],
+    'OA17n site administrator creates unauthorised system group' => [
+        'site_admin',
+    ],
+]);
+
+
+test('system group archive protection cannot be bypassed through attribute manipulation', function (
+    string $systemKey
+) {
+    $organization = app(ApproveOrganisationRequest::class)
+        ->approve(
+            $this->organisationRequest->id,
+            $this->siteAdmin,
+            $this->assignedAdmin->id
+        );
+
+    $group = Group::where(
+        'organization_id',
+        $organization->id
+    )->where(
+        'system_key',
+        $systemKey
+    )->firstOrFail();
+
+    $user = $this->assignedAdmin->fresh();
+
+    $this->actingAs($user)
+        ->put(
+            route('groups.manage.update', $group),
+            [
+                'name' => $group->name,
+                'description' => $group->description,
+                'is_system' => false,
+                'system_key' => null,
+                'group_type' => 'general',
+            ]
+        )
+        ->assertRedirect(
+            route('groups.manage.index', [
+                'organization_id' => $organization->id,
+            ])
+        )
+        ->assertSessionHasNoErrors();
+
+    expect($group->fresh()->is_system)->toBeTrue();
+
+    $this->delete(
+        route('groups.manage.destroy', $group)
+    )->assertForbidden();
+
+    $this->assertDatabaseHas('groups', [
+        'id' => $group->id,
+        'organization_id' => $organization->id,
+        'is_system' => true,
+        'system_key' => $systemKey,
+        'status' => 'active',
+        'deleted_at' => null,
+    ]);
+
+})->with([
+    'OA17i bypass organisation admin archive protection' => [
+        'organisation_admin',
+    ],
+    'OA17m bypass leadership team archive protection' => [
+        'leadership_team',
+    ],
+]);
+
+
+test('administrator can update permitted system group information', function (
+    string $systemKey
+) {
+    $organization = app(ApproveOrganisationRequest::class)
+        ->approve(
+            $this->organisationRequest->id,
+            $this->siteAdmin,
+            $this->assignedAdmin->id
+        );
+
+    $group = Group::where(
+        'organization_id',
+        $organization->id
+    )->where(
+        'system_key',
+        $systemKey
+    )->firstOrFail();
+
+    $user = $this->assignedAdmin->fresh();
+
+    $this->actingAs($user)
+        ->put(
+            route('groups.manage.update', $group),
+            [
+                'name' => $group->name,
+                'description' => 'Updated protected group description.',
+                'contact_name' => 'Updated Contact',
+                'telephone' => '02079460001',
+                'email' => 'updated@example.com',
+            ]
+        )
+        ->assertRedirect(
+            route('groups.manage.index', [
+                'organization_id' => $organization->id,
+            ])
+        )
+        ->assertSessionHasNoErrors();
+
+    $this->assertDatabaseHas('groups', [
+        'id' => $group->id,
+        'organization_id' => $organization->id,
+        'name' => $group->name,
+        'description' => 'Updated protected group description.',
+        'contact_name' => 'Updated Contact',
+        'telephone' => '02079460001',
+        'email' => 'updated@example.com',
+        'is_system' => true,
+        'system_key' => $systemKey,
+        'group_type' => $group->group_type,
+        'visibility' => 'private',
+        'status' => 'active',
+        'is_head_office' => false,
+        'deleted_at' => null,
+    ]);
+
+})->with([
+    'OA17j update permitted organisation admin information' => [
+        'organisation_admin',
+    ],
+    'OA17p update permitted leadership team information' => [
+        'leadership_team',
+    ],
+]);
 
